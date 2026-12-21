@@ -6,8 +6,8 @@ android {
         applicationId 'com.sergo.tv.streams.v14'
         minSdk 23
         targetSdk 33
-        versionCode 9
-        versionName '1.8'
+        versionCode 10
+        versionName '2.0'
     }
 }
 dependencies {

@@ -54,10 +54,12 @@ import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.ui.PlayerView;
 import java.util.ArrayList;
 import java.util.Locale;
+import java.util.HashSet;
+import java.util.Set;
 
 public final class MainActivity extends Activity {
     private static final class Channel {
-        final String name, url, type, standard, mark;
+        final String name, url, type, standard, mark, savedKey;
         final int tone, accent, icon;
         final long playlistId;
         final boolean external, radio;
@@ -71,6 +73,7 @@ public final class MainActivity extends Activity {
             this.name = name; this.url = url; this.type = type; this.standard = standard;
             this.mark = mark; this.tone = tone; this.accent = accent;
             this.icon = icon; this.external = external; this.radio = radio;
+            this.savedKey=TvExperience.channelKey(name,external,radio);
         }
         boolean playable() { return playlistId!=0 || !url.isEmpty(); }
     }
@@ -81,7 +84,7 @@ public final class MainActivity extends Activity {
     private boolean importing;
     private static final int ART_W = 176, ART_H = 100, ART_COLS = 5;
     private final Bitmap[] art = new Bitmap[39];
-    private static final int ON_AIR=0, PLAYLIST=1, NO_STREAM=2, RADIO=3;
+    private static final int ON_AIR=0, PLAYLIST=1, NO_STREAM=2, RADIO=3, FAVORITES=4;
     private final android.util.LruCache<String,Bitmap> marks=new android.util.LruCache<>(96);
     private String filter="";
     private JSONObject catalog;
@@ -96,9 +99,14 @@ public final class MainActivity extends Activity {
     private boolean watching;
     private boolean rendered;
     private Button retryButton;
+    private Set<String> favorites=new HashSet<>();
+    private static final String FAVORITES_KEY="favorites-v2", LAST_KEY="last-successful-v2",
+        QUALITY_KEY="quality-mode-v2";
+    private static final String[] QUALITY_LABELS={"Авто (до 1080p)", "Экономия (до 480p)", "Без ограничения"};
+    private TvExperience.Sources sources;
     private final Runnable startupDeadline = () -> {
-        if (watching && !rendered && player != null) failure(
-                "Эфир не загрузился за 25 секунд. Повтори или выбери другой канал.");
+        if (watching && !rendered && player != null) advanceOrFail(
+                "Эфир не ответил вовремя. Проверь сеть или выбери другой канал.");
     };
     private final Runnable hideTitle = () -> { if (overlay != null) overlay.setVisibility(View.GONE); };
 
@@ -106,9 +114,14 @@ public final class MainActivity extends Activity {
         super.onCreate(saved);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         preferences = getSharedPreferences("tv", MODE_PRIVATE);
+        favorites=new HashSet<>(preferences.getStringSet(FAVORITES_KEY,new HashSet<String>()));
         loadArtwork();
         loadChannels();
-        current = Math.min(Math.max(preferences.getInt("last_channel", 0), 0), channels.size() - 1);
+        int previous=lastIndex();
+        if (previous>=0) {
+            current=previous;
+            tab=naturalTab(channels.get(previous));
+        }
         showChannels();
     }
     static String type(String link) {
@@ -165,7 +178,8 @@ public final class MainActivity extends Activity {
             }
         } catch (JSONException ignored) { }
     }
-    private static boolean onTab(Channel c, int t) {
+    private boolean onTab(Channel c, int t) {
+        if (t == FAVORITES) return c.playable() && favorites.contains(c.savedKey);
         if (t == RADIO) return c.radio;
         if (c.radio) return false;
         if (t == NO_STREAM) return !c.playable();
@@ -174,10 +188,68 @@ public final class MainActivity extends Activity {
     }
     private int tabCount(int t) {
         int count=0;
-        for (Channel c : channels) if (onTab(c,t)) count++;
+        final HashSet<String> seen=t==FAVORITES?new HashSet<>():null;
+        for (Channel c : channels)
+            if (onTab(c,t) && (seen==null || seen.add(c.savedKey))) count++;
         return count;
     }
-    private void chooseTab(int next) { tab=next; showChannels(); }
+    private int naturalTab(Channel c) { return c.radio?RADIO:c.external?PLAYLIST:ON_AIR; }
+    private int lastIndex() {
+        String key=preferences.getString(LAST_KEY,"");
+        if (!key.isEmpty()) {
+            for (int i=0;i<channels.size();i++)
+                if (channels.get(i).playable() && key.equals(channels.get(i).savedKey)) return i;
+            return -1;
+        }
+        // Continue from the old app only if the old index is valid and playable.
+        int legacy=preferences.getInt("last_channel",-1);
+        return legacy>=0 && legacy<channels.size() && channels.get(legacy).playable()?legacy:-1;
+    }
+    private void resumeChannel() {
+        int ix=lastIndex();
+        if (ix>=0) { tab=naturalTab(channels.get(ix)); filter=""; open(ix); }
+    }
+    private void chooseTab(int next) { tab=next; filter=""; showChannels(); }
+    private void toggleFavorite(int index) {
+        Channel c=channels.get(index);
+        if (favorites.remove(c.savedKey)) Toast.makeText(this,"Убрано из избранного",Toast.LENGTH_SHORT).show();
+        else { favorites.add(c.savedKey); Toast.makeText(this,"Добавлено в избранное",Toast.LENGTH_SHORT).show(); }
+        preferences.edit().putStringSet(FAVORITES_KEY,new HashSet<>(favorites)).apply();
+        current=index; showChannels();
+    }
+    private boolean channelActions(int index) {
+        Channel c=channels.get(index);
+        if (!c.playable()) {
+            if (configurable(c)) { editChannel(index); return true; }
+            return false;
+        }
+        String star=favorites.contains(c.savedKey)?"Убрать из избранного":"Добавить в избранное";
+        String[] items=configurable(c)?new String[]{star,"Изменить ссылку канала"}:new String[]{star};
+        new AlertDialog.Builder(this).setTitle(c.name).setItems(items,(d,i)-> {
+            if(i==0) toggleFavorite(index); else editChannel(index);
+        }).setNegativeButton("Закрыть",null).show();
+        return true;
+    }
+    private void settings() {
+        String[] actions={"Качество видео","Ссылки каналов","Свой поток","Очистить импорт M3U"};
+        new AlertDialog.Builder(this).setTitle("Настройки").setItems(actions,(d,i)-> {
+            switch(i) {
+                case 0: qualityMenu(); break;
+                case 1: sourceMenu(); break;
+                case 2: editStream(); break;
+                case 3: if(tabCount(PLAYLIST)>0) clearImported();
+                    else Toast.makeText(this,"Импортированный список пуст",Toast.LENGTH_SHORT).show(); break;
+            }
+        }).setNegativeButton("Закрыть",null).show();
+    }
+    private void qualityMenu() {
+        int currentMode=preferences.getInt(QUALITY_KEY,TvExperience.NORMAL);
+        new AlertDialog.Builder(this).setTitle("Качество видео")
+            .setSingleChoiceItems(QUALITY_LABELS,currentMode,(d,which)-> {
+                preferences.edit().putInt(QUALITY_KEY,which).apply();
+                d.dismiss(); Toast.makeText(this,"Качество: "+QUALITY_LABELS[which],Toast.LENGTH_SHORT).show();
+            }).setNegativeButton("Отмена",null).show();
+    }
     private void loadArtwork() {
         BitmapFactory.Options opts = new BitmapFactory.Options();
         opts.inScaled = false;
@@ -300,20 +372,30 @@ public final class MainActivity extends Activity {
         page.setOrientation(LinearLayout.VERTICAL);
         page.setPadding(dp(22), dp(10), dp(22), dp(6));
         page.setBackgroundColor(0xff111824);
-        page.addView(text("SerGo TV", 26));
+        LinearLayout header=new LinearLayout(this);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.addView(text("SerGo TV 2.0",25),new LinearLayout.LayoutParams(0,dp(44),1));
+        if(lastIndex()>=0) {
+            Button last=button("▶ Последний канал",v->resumeChannel());
+            last.setTextSize(15);
+            header.addView(last,new LinearLayout.LayoutParams(-2,dp(44)));
+        }
+        page.addView(header);
         LinearLayout tabs=new LinearLayout(this);
-        String[] tabNames={"Эфир","Antenna / M3U","Без потока","Радио"};
+        String[] tabNames={"Эфир","★ Избранное","Antenna / M3U","Радио","Без потока"};
+        int[] tabsInOrder={ON_AIR,FAVORITES,PLAYLIST,RADIO,NO_STREAM};
         for(int i=0;i<tabNames.length;i++) {
-            final int pick=i;
-            Button t=button(tabNames[i]+"  "+tabCount(i),v->chooseTab(pick));
-            t.setTextSize(14);
-            if (i==tab) t.setTextColor(0xff88d8ff);
+            final int pick=tabsInOrder[i];
+            Button t=button(tabNames[i]+"  "+tabCount(pick),v->chooseTab(pick));
+            t.setTextSize(13);
+            if (pick==tab) t.setTextColor(0xff88d8ff);
             tabs.addView(t,new LinearLayout.LayoutParams(0,dp(42),1));
         }
         page.addView(tabs);
         String message=tab==RADIO ? "Российские радиостанции   •   OK слушать" : tab==PLAYLIST ? "Каналы из твоего M3U. Для добавления нажми «Импорт M3U»." :
             tab==NO_STREAM ? "Выбери канал и укажи прямую ссылку провайдера." :
-            "OK открыть канал   •   Удерживай OK для смены источника";
+            tab==FAVORITES && tabCount(FAVORITES)==0 ? "Избранное пусто. В «Эфире» или «Радио» удерживай OK на нужной плитке." :
+            "OK открыть   •   Удерживай OK для избранного и настроек канала";
         TextView hint = text(filter.isEmpty()?message:message+"   •   Поиск: "+filter, 14);
         hint.setTextColor(0xffbecee3);
         page.addView(hint);
@@ -334,9 +416,11 @@ public final class MainActivity extends Activity {
         grid.setSelector(selector);
         final ArrayList<Integer> indices = new ArrayList<>();
         final String term=ProviderPlaylist.key(filter);
+        final HashSet<String> seen=tab==FAVORITES?new HashSet<>():null;
         for (int i=0;i<channels.size();i++) {
             Channel c=channels.get(i);
-            if (onTab(c,tab) && (term.isEmpty() || ProviderPlaylist.key(c.name).contains(term))) indices.add(i);
+            if (onTab(c,tab) && (term.isEmpty() || ProviderPlaylist.key(c.name).contains(term))
+                    && (seen==null || seen.add(c.savedKey))) indices.add(i);
         }
         grid.setAdapter(new BaseAdapter() {
             @Override public int getCount() { return indices.size(); }
@@ -352,22 +436,14 @@ public final class MainActivity extends Activity {
             Channel ch = channels.get(index);
             if (!ch.playable()) editChannel(index); else open(index);
         });
-        grid.setOnItemLongClickListener((p,v,i,id) -> {
-            int index=indices.get(i);
-            if (!configurable(channels.get(index))) return false;
-            editChannel(index); return true;
-        });
+        grid.setOnItemLongClickListener((p,v,i,id) -> channelActions(indices.get(i)));
         page.addView(grid, new LinearLayout.LayoutParams(-1, 0, 1));
         LinearLayout tools = new LinearLayout(this);
         Button importButton=button("Импорт M3U", v -> importProvider());
-        tools.addView(importButton, new LinearLayout.LayoutParams(0, dp(48), 1));
-        if (tab==PLAYLIST && tabCount(PLAYLIST)>0)
-            tools.addView(button("Очистить M3U",v -> clearImported()),new LinearLayout.LayoutParams(0,dp(48),1));
-        else
-            tools.addView(button("Ссылки каналов", v -> sourceMenu()), new LinearLayout.LayoutParams(0, dp(48), 1));
-        tools.addView(button(filter.isEmpty()?"Поиск":"Изменить поиск", v -> findChannel()),
-                new LinearLayout.LayoutParams(0, dp(48), 1));
-        tools.addView(button("Свой поток", v -> editStream()), new LinearLayout.LayoutParams(0, dp(48), 1));
+        tools.addView(importButton,new LinearLayout.LayoutParams(0,dp(48),1));
+        tools.addView(button(filter.isEmpty()?"Поиск":"Изменить поиск",v->findChannel()),
+            new LinearLayout.LayoutParams(0,dp(48),1));
+        tools.addView(button("Настройки",v->settings()),new LinearLayout.LayoutParams(0,dp(48),1));
         page.addView(tools);
         setContentView(page);
         if (indices.isEmpty()) importButton.requestFocus();
@@ -426,7 +502,7 @@ public final class MainActivity extends Activity {
             }
             boolean missing = !ch.playable();
             info.setVisibility(missing ? VISIBLE : GONE);
-            caption.setText(ch.name);
+            caption.setText((favorites.contains(ch.savedKey)?"★ ":"")+ch.name);
             setContentDescription(ch.name + (missing ? ", нужна ссылка провайдера" : ""));
         }
     }
@@ -663,67 +739,115 @@ public final class MainActivity extends Activity {
         }));
         dialog.show();
     }
+    private TvExperience.Sources sourcesFor(Channel ch) {
+        TvExperience.Sources list=new TvExperience.Sources();
+        list.add(sourceFor(ch));
+        list.add(ch.standard);
+        if (ch.external && !ch.radio) {
+            // Alternatives must be the same named station in the user's saved M3U.
+            for (Channel item:channels) {
+                if (list.count()>=TvExperience.MAX_SOURCES) break;
+                if (item!=ch && item.external && item.playable() && item.savedKey.equals(ch.savedKey))
+                    list.add(sourceFor(item));
+            }
+        }
+        return list;
+    }
     private void open(int index) {
-        if (!channels.get(index).playable()) { editChannel(index); return; }
-        tab=channels.get(index).radio?RADIO:channels.get(index).external?PLAYLIST:ON_AIR;
         release();
-        current = index; watching = true; rendered = false; retryButton = null;
-        preferences.edit().putInt("last_channel", current).apply();
-        root = new FrameLayout(this); root.setBackgroundColor(Color.BLACK);
-        video = new PlayerView(this);
-        video.setUseController(false); video.setFocusable(false);
-        root.addView(video, new FrameLayout.LayoutParams(-1,-1));
-        overlay = new LinearLayout(this);
+        current=index; watching=true; rendered=false; retryButton=null;
+        root=new FrameLayout(this); root.setBackgroundColor(Color.BLACK);
+        video=new PlayerView(this); video.setUseController(false); video.setFocusable(false);
+        root.addView(video,new FrameLayout.LayoutParams(-1,-1));
+        overlay=new LinearLayout(this);
         overlay.setOrientation(LinearLayout.VERTICAL);
         overlay.setPadding(dp(20),dp(14),dp(20),dp(14)); overlay.setBackgroundColor(0xe6121a25);
-        root.addView(overlay, new FrameLayout.LayoutParams(-1,-2,Gravity.TOP));
+        root.addView(overlay,new FrameLayout.LayoutParams(-1,-2,Gravity.TOP));
         setContentView(root); fullscreen(true);
-        showOverlay("Подключаюсь к эфиру…");
-        Channel ch = channels.get(index);
-        ExoPlayer instance = new ExoPlayer.Builder(this).build();
-        player = instance;
-        if (ch.radio) {
-            instance.setAudioAttributes(androidx.media3.common.AudioAttributes.DEFAULT,true);
-        }
+        sources=sourcesFor(channels.get(current));
+        startSource();
+    }
+    private void startSource() {
+        Channel ch=channels.get(current);
+        String resolved=sources.current();
+        rendered=false; retryButton=null;
+        if (resolved.isEmpty()) { failure("Не удалось прочитать ссылку канала."); return; }
+        showOverlay(sources.number()==1?"Подключаюсь к эфиру…":
+            "Переключаюсь на запасной источник "+sources.number()+" из "+sources.count()+"…");
+        ExoPlayer instance=new ExoPlayer.Builder(this).build();
+        player=instance;
+        instance.setAudioAttributes(androidx.media3.common.AudioAttributes.DEFAULT,true);
+        int[] max=TvExperience.quality(preferences.getInt(QUALITY_KEY,TvExperience.NORMAL));
         instance.setTrackSelectionParameters(instance.getTrackSelectionParameters().buildUpon()
-                .setMaxVideoSize(1280,720).build());
+            .setMaxVideoSize(max[0],max[1]).build());
         video.setPlayer(instance);
         instance.addListener(new Player.Listener() {
             @Override public void onPlaybackStateChanged(int state) {
-                if (player != instance || !ch.radio || state != Player.STATE_READY) return;
-                rendered = true;
-                handler.removeCallbacks(startupDeadline);
-                showOverlay("Радио в эфире   •   ↑ / ↓ станции   •   OK / Назад список");
+                if (player!=instance) return;
+                if (ch.radio && state==Player.STATE_READY && !rendered) ready(ch);
+                if (state==Player.STATE_ENDED) advanceOrFail("Трансляция завершилась.");
             }
             @Override public void onRenderedFirstFrame() {
-                if (player != instance || rendered || ch.radio) return;
-                rendered = true;
-                handler.removeCallbacks(startupDeadline);
-                showOverlay("↑ / ↓ канал    OK / Назад список");
-                handler.removeCallbacks(hideTitle);
-                handler.postDelayed(hideTitle, 2300);
+                if (player==instance && !rendered && !ch.radio) ready(ch);
+            }
+            @Override public void onVideoSizeChanged(androidx.media3.common.VideoSize size) {
+                if (player==instance && rendered && !ch.radio && overlay!=null && overlay.isShown())
+                    showOverlay(playingInfo());
             }
             @Override public void onPlayerError(PlaybackException error) {
-                if (player != instance) return;
-                String desc = "Эфир недоступен. Повтори или выбери другой канал.";
-                Throwable cause = error.getCause();
+                if (player!=instance) return;
+                String reason="Не удалось открыть поток. Проверь ссылку или выбери другой канал.";
+                Throwable cause=error.getCause();
                 if (cause instanceof androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException) {
-                    int code = ((androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException) cause).responseCode;
-                    if (code == 403 || code == 451) desc = "Источник ограничивает доступ к эфиру.";
-                } else if (error.errorCode == PlaybackException.ERROR_CODE_DECODER_INIT_FAILED ||
-                           error.errorCode == PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED) {
-                    desc = "Приставка не воспроизводит формат этого эфира.";
+                    reason=TvExperience.httpError(
+                        ((androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException)cause).responseCode);
+                } else if (error.errorCode==PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
+                           error.errorCode==PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT) {
+                    reason="Источник недоступен по сети. Проверь подключение к интернету.";
+                } else if (error.errorCode==PlaybackException.ERROR_CODE_DECODER_INIT_FAILED ||
+                           error.errorCode==PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED) {
+                    reason="Приставка не воспроизводит формат этого эфира.";
                 }
-                failure(desc);
+                advanceOrFail(reason);
             }
         });
-        String resolved=sourceFor(ch);
-        if (resolved.isEmpty()) { failure("Не удалось прочитать ссылку из плейлиста."); return; }
-        instance.setMediaItem(new MediaItem.Builder().setUri(resolved)
-                .setMimeType(ch.playlistId==0?ch.type:type(resolved)).build());
-        handler.postDelayed(startupDeadline, 25000);
-        instance.prepare();
-        instance.play();
+        String mime=resolved.equals(ch.url)?ch.type:type(resolved);
+        instance.setMediaItem(new MediaItem.Builder().setUri(resolved).setMimeType(mime).build());
+        handler.postDelayed(startupDeadline,sources.count()>1?12500:25000);
+        instance.prepare(); instance.play();
+    }
+    private String playingInfo() {
+        Channel c=channels.get(current);
+        if (c.radio) return "Радио в эфире  •  ↑/↓ станции  •  OK список";
+        String detail="";
+        if (player!=null) {
+            androidx.media3.common.VideoSize s=player.getVideoSize();
+            detail=TvExperience.resolution(s.width,s.height);
+        }
+        if (sources!=null && sources.count()>1)
+            detail+=(detail.isEmpty()?"":"  •  ")+"Источник "+sources.number()+"/"+sources.count();
+        return (detail.isEmpty()?"":detail+"  •  ")+"↑/↓ канал  •  → инфо  •  OK список";
+    }
+    private void ready(Channel ch) {
+        rendered=true;
+        handler.removeCallbacks(startupDeadline);
+        preferences.edit().putString(LAST_KEY,ch.savedKey).putInt("last_channel",current).apply();
+        showPlayingInfo();
+    }
+    private void showPlayingInfo() {
+        showOverlay(playingInfo());
+        handler.removeCallbacks(hideTitle);
+        if (!channels.get(current).radio) handler.postDelayed(hideTitle,4200);
+    }
+    private void advanceOrFail(String reason) {
+        if (!watching) return;
+        releasePlayer();
+        if (sources!=null && sources.advance()) {
+            // A posted player change cannot outlive this screen or supersede a manual channel switch.
+            TvExperience.Sources attempt=sources;
+            handler.post(()->{ if(watching && sources==attempt) startSource(); });
+        } else failure(reason+(sources!=null && sources.count()>1?
+            " Проверено источников: "+sources.count()+".":""));
     }
     private void showOverlay(String message) {
         overlay.removeAllViews();
@@ -735,7 +859,7 @@ public final class MainActivity extends Activity {
         overlay.setVisibility(View.VISIBLE);
     }
     private void failure(String message) {
-        if (!watching || player == null) return;
+        if (!watching) return;
         releasePlayer();
         showOverlay(message);
         retryButton = button("Повторить", v -> open(current));
@@ -750,12 +874,15 @@ public final class MainActivity extends Activity {
         if (video != null) video.setPlayer(null);
         if (old != null) old.release();
     }
-    private void release() { releasePlayer(); video = null; }
+    private void release() { releasePlayer(); video = null; sources=null; }
     private void shift(int step) {
         int size = channels.size(), next = current;
         for (int i = 0; i < size; i++) {
             next = (next + step + size) % size;
-            if (channels.get(next).playable() && onTab(channels.get(next),tab)) { open(next); return; }
+            if (next!=current && channels.get(next).playable() && onTab(channels.get(next),tab)
+                    && (tab!=FAVORITES || !channels.get(next).savedKey.equals(channels.get(current).savedKey))) {
+                open(next); return;
+            }
         }
     }
     @Override public boolean dispatchKeyEvent(KeyEvent event) {
@@ -768,6 +895,9 @@ public final class MainActivity extends Activity {
                 case KeyEvent.KEYCODE_CHANNEL_DOWN: shift(-1); return true;
                 case KeyEvent.KEYCODE_DPAD_UP: if (retryButton == null) { shift(-1); return true; } break;
                 case KeyEvent.KEYCODE_DPAD_DOWN: if (retryButton == null) { shift(1); return true; } break;
+                case KeyEvent.KEYCODE_DPAD_RIGHT:
+                case KeyEvent.KEYCODE_INFO:
+                    if (retryButton==null && rendered) { showPlayingInfo(); return true; } break;
                 case KeyEvent.KEYCODE_DPAD_CENTER:
                 case KeyEvent.KEYCODE_ENTER: if (retryButton == null) { showChannels(); return true; } break;
                 default: break;
