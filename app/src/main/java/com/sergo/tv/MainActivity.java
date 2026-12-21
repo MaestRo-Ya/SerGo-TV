@@ -3,7 +3,13 @@ package com.sergo.tv;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.SharedPreferences;
+import android.content.Intent;
+import android.content.ActivityNotFoundException;
 import android.graphics.Color;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.StateListDrawable;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
@@ -18,7 +24,15 @@ import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
-import android.widget.ScrollView;
+import android.widget.GridView;
+import android.widget.BaseAdapter;
+import android.widget.ImageView;
+import android.widget.Toast;
+import android.view.ViewGroup;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
+import java.util.Map;
 import android.widget.TextView;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.PlaybackException;
@@ -31,16 +45,19 @@ import java.util.Locale;
 
 public final class MainActivity extends Activity {
     private static final class Channel {
-        final String name, url, type, mark;
+        final String name, url, type, standard, mark;
         final int tone, accent;
-        Channel(String name, String url, String type, String mark, int tone, int accent) {
-            this.name = name; this.url = url; this.type = type;
+        Channel(String name, String url, String type, String standard, String mark, int tone, int accent) {
+            this.name = name; this.url = url; this.type = type; this.standard = standard;
             this.mark = mark; this.tone = tone; this.accent = accent;
         }
     }
 
     private final ArrayList<Channel> channels = new ArrayList<>();
     private final Handler handler = new Handler(Looper.getMainLooper());
+    private static final int IMPORT_FILE = 29;
+    private static final int ART_W = 176, ART_H = 100, ART_COLS = 5;
+    private final Bitmap[] art = new Bitmap[25];
     private ExoPlayer player;
     private PlayerView video;
     private FrameLayout root;
@@ -60,11 +77,12 @@ public final class MainActivity extends Activity {
         super.onCreate(saved);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         preferences = getSharedPreferences("tv", MODE_PRIVATE);
+        loadArtwork();
         loadChannels();
         current = Math.min(Math.max(preferences.getInt("last_channel", 0), 0), channels.size() - 1);
         showChannels();
     }
-    private static String type(String link) {
+    static String type(String link) {
         Uri uri = Uri.parse(link);
         if (!"https".equalsIgnoreCase(uri.getScheme()) || uri.getHost() == null ||
                 uri.getUserInfo() != null || uri.getFragment() != null) return null;
@@ -75,9 +93,26 @@ public final class MainActivity extends Activity {
         if (path.endsWith(".mpd")) return MimeTypes.APPLICATION_MPD;
         return null;
     }
+    private static String overrideKey(String name) { return "source:" + name; }
+    private boolean configurable(String name) { return ProviderPlaylist.channel(name) != null; }
     private void add(String name, String url, String mark, int tone, int accent) {
-        String mime = type(url);
-        if (mime != null) channels.add(new Channel(name, url, mime, mark, tone, accent));
+        String active = preferences.getString(overrideKey(name), url);
+        String mime = type(active);
+        if (mime == null && configurable(name) && url.isEmpty()) {
+            channels.add(new Channel(name, "", null, url, mark, tone, accent));
+        } else if (mime != null) {
+            channels.add(new Channel(name, active, mime, url, mark, tone, accent));
+        }
+    }
+    private void loadArtwork() {
+        BitmapFactory.Options opts = new BitmapFactory.Options();
+        opts.inScaled = false;
+        Bitmap sprite = BitmapFactory.decodeResource(getResources(), R.drawable.channel_art, opts);
+        if (sprite == null || sprite.getWidth() < ART_W * ART_COLS ||
+                sprite.getHeight() < ART_H * ((art.length + ART_COLS - 1) / ART_COLS)) return;
+        for (int i = 0; i < art.length; i++)
+            art[i] = Bitmap.createBitmap(sprite, (i % ART_COLS) * ART_W,
+                    (i / ART_COLS) * ART_H, ART_W, ART_H);
     }
     private void icon(TextView view, Channel ch) {
         view.setCompoundDrawables(new ChannelBadge(ch.mark, ch.tone, ch.accent, dp(58), dp(36)), null, null, null);
@@ -107,6 +142,11 @@ public final class MainActivity extends Activity {
         add("СТС", "https://cdn.ntv.ru/vitrina14/index.m3u8", "СТС", 0xff624908, 0xffffdd6b);
         add("ТНТ", "https://cdn.ntv.ru/vitrina17/index.m3u8", "ТНТ", 0xff4d2474, 0xffeed0ff);
         add("ТВ-3", "https://cdn.ntv.ru/vitrina16/index.m3u8", "ТВ-3", 0xff254a89, 0xffa2d6ff);
+        add("viju TV1000", "", "1000", 0xff124d64, 0xff97e0ff);
+        add("viju TV1000 action", "", "ACTION", 0xff762e31, 0xffffb8b8);
+        add("viju TV1000 русское", "", "РУС", 0xff164f71, 0xff9deaff);
+        add("viju TV1000 новелла", "", "НОВ", 0xff4d2a78, 0xffdec4ff);
+        add("viju TV1000 romantica", "", "ROM", 0xff762d59, 0xffffbfe3);
         add("Мой поток", preferences.getString("custom_url", ""), "▶", 0xff334c68, 0xffabdaff);
     }
     private int dp(int n) { return Math.round(getResources().getDisplayMetrics().density * n); }
@@ -139,27 +179,182 @@ public final class MainActivity extends Activity {
         retryButton = null; overlay = null;
         LinearLayout page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
-        page.setPadding(dp(28),dp(14),dp(28),dp(14));
-        page.setBackgroundColor(0xff121a25);
-        page.addView(text("SerGo TV · Прямые эфиры", 26));
-        page.addView(text("Выбери канал и нажми OK. В эфире ↑ / ↓ меняют канал, Назад открывает список.", 15));
-        ScrollView scroll = new ScrollView(this);
-        page.addView(scroll, new LinearLayout.LayoutParams(-1,0,1));
-        LinearLayout list = new LinearLayout(this);
-        list.setOrientation(LinearLayout.VERTICAL); scroll.addView(list);
-        Button selected = null;
-        for (int i=0; i<channels.size(); i++) {
-            final int index = i;
-            Button b = button(channels.get(i).name, v -> open(index));
-            icon(b, channels.get(i));
-            b.setSingleLine(true);
-            b.setEllipsize(android.text.TextUtils.TruncateAt.END);
-            list.addView(b, new LinearLayout.LayoutParams(-1,dp(56)));
-            if (i == current) selected = b;
-        }
-        list.addView(button("Свой адрес HLS / DASH", v -> editStream()));
+        page.setPadding(dp(22), dp(10), dp(22), dp(6));
+        page.setBackgroundColor(0xff111824);
+        page.addView(text("SerGo TV", 26));
+        TextView hint = text("Прямой эфир   •   OK открыть   •   Удерживай OK для ссылки провайдера", 14);
+        hint.setTextColor(0xffbecee3);
+        page.addView(hint);
+        GridView grid = new GridView(this);
+        grid.setNumColumns(GridView.AUTO_FIT);
+        grid.setColumnWidth(dp(106));
+        grid.setStretchMode(GridView.STRETCH_COLUMN_WIDTH);
+        grid.setHorizontalSpacing(dp(8));
+        grid.setVerticalSpacing(dp(8));
+        grid.setPadding(dp(3), dp(7), dp(3), dp(6));
+        grid.setClipToPadding(false);
+        grid.setDrawSelectorOnTop(true);
+        StateListDrawable selector = new StateListDrawable();
+        selector.addState(new int[]{android.R.attr.state_pressed}, shape(0x22a6defa, 0xffffffff, 3));
+        selector.addState(new int[]{android.R.attr.state_focused}, shape(0x00ffffff, 0xff8dd9ff, 3));
+        selector.addState(new int[]{android.R.attr.state_selected}, shape(0x00ffffff, 0xff8dd9ff, 3));
+        selector.addState(new int[]{}, shape(0x00000000, 0x00000000, 0));
+        grid.setSelector(selector);
+        grid.setAdapter(new BaseAdapter() {
+            @Override public int getCount() { return channels.size(); }
+            @Override public Channel getItem(int index) { return channels.get(index); }
+            @Override public long getItemId(int index) { return index; }
+            @Override public View getView(int index, View recycled, ViewGroup parent) {
+                Tile tile = recycled instanceof Tile ? (Tile) recycled : new Tile();
+                tile.bind(index, getItem(index)); return tile;
+            }
+        });
+        grid.setOnItemClickListener((p,v,i,id) -> {
+            Channel ch = channels.get(i);
+            if (ch.type == null) editChannel(i); else open(i);
+        });
+        grid.setOnItemLongClickListener((p,v,i,id) -> {
+            if (!configurable(channels.get(i).name)) return false;
+            editChannel(i); return true;
+        });
+        page.addView(grid, new LinearLayout.LayoutParams(-1, 0, 1));
+        LinearLayout tools = new LinearLayout(this);
+        tools.addView(button("Импорт M3U", v -> importProvider()), new LinearLayout.LayoutParams(0, dp(48), 1));
+        tools.addView(button("Ссылки каналов", v -> sourceMenu()), new LinearLayout.LayoutParams(0, dp(48), 1));
+        tools.addView(button("Свой поток", v -> editStream()), new LinearLayout.LayoutParams(0, dp(48), 1));
+        page.addView(tools);
         setContentView(page);
-        if (selected != null) selected.requestFocus();
+        grid.requestFocus();
+        grid.setSelection(Math.min(current, channels.size() - 1));
+    }
+    private GradientDrawable shape(int color, int stroke, int width) {
+        GradientDrawable d = new GradientDrawable();
+        d.setColor(color); d.setCornerRadius(dp(8));
+        if (width > 0) d.setStroke(dp(width), stroke);
+        return d;
+    }
+    private final class Tile extends LinearLayout {
+        private final ImageView logo;
+        private final TextView caption, info;
+        Tile() {
+            super(MainActivity.this);
+            setOrientation(VERTICAL);
+            setGravity(Gravity.CENTER);
+            setPadding(dp(7), dp(7), dp(7), dp(6));
+            setBackground(shape(0xff1c2a3a,0xff364863,1));
+            setLayoutParams(new android.widget.AbsListView.LayoutParams(-1,-2));
+            logo = new ImageView(MainActivity.this);
+            logo.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            addView(logo, new LayoutParams(-1,0,1));
+            caption = text("", 13);
+            caption.setGravity(Gravity.CENTER);
+            caption.setMaxLines(2);
+            caption.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            addView(caption, new LayoutParams(-1,-2));
+            info = text("Нужен поток", 11);
+            info.setTextColor(0xffffd287);
+            info.setGravity(Gravity.CENTER);
+            addView(info, new LayoutParams(-1,-2));
+        }
+        @Override protected void onMeasure(int widthSpec, int heightSpec) {
+            int width = View.MeasureSpec.getSize(widthSpec);
+            super.onMeasure(widthSpec, View.MeasureSpec.makeMeasureSpec(Math.max(width,dp(84)), View.MeasureSpec.EXACTLY));
+        }
+        void bind(int index, Channel ch) {
+            Bitmap image = index < art.length ? art[index] : null;
+            if (image != null) logo.setImageBitmap(image);
+            else {
+                ChannelBadge badge = new ChannelBadge(ch.mark,ch.tone,ch.accent,dp(80),dp(50));
+                // Draw fallback onto a fixed-size bitmap so ImageView can fit it consistently.
+                Bitmap mb = Bitmap.createBitmap(dp(80),dp(50),Bitmap.Config.ARGB_8888);
+                badge.draw(new android.graphics.Canvas(mb));
+                logo.setImageBitmap(mb);
+            }
+            boolean missing = ch.type == null;
+            info.setVisibility(missing ? VISIBLE : GONE);
+            caption.setText(ch.name);
+            setContentDescription(ch.name + (missing ? ", нужна ссылка провайдера" : ""));
+        }
+    }
+    private void sourceMenu() {
+        ArrayList<Channel> choices = new ArrayList<>();
+        for (Channel c : channels) if (configurable(c.name)) choices.add(c);
+        String[] names = new String[choices.size()];
+        for (int i = 0; i < names.length; i++) names[i] = choices.get(i).name;
+        new AlertDialog.Builder(this).setTitle("Ссылки провайдера")
+                .setItems(names, (d,w) -> editChannel(channels.indexOf(choices.get(w))))
+                .setNegativeButton("Закрыть", null).show();
+    }
+    private void editChannel(int index) {
+        Channel ch = channels.get(index);
+        if (!configurable(ch.name)) return;
+        EditText field = new EditText(this);
+        field.setSingleLine(true);
+        field.setHint("https://…/live.m3u8");
+        field.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_URI);
+        field.setText(preferences.getString(overrideKey(ch.name), ""));
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle(ch.name)
+                .setMessage(ch.standard.isEmpty() ?
+                    "Нужна прямая ссылка от твоего провайдера. Эфир в приложение не встроен." :
+                    "Можно указать прямую ссылку провайдера с лучшим качеством.")
+                .setView(field)
+                .setNegativeButton("Отмена", null)
+                .setNeutralButton(ch.standard.isEmpty() ? "Удалить ссылку" : "Вернуть исходный",
+                    (d,w) -> {
+                        preferences.edit().remove(overrideKey(ch.name)).apply();
+                        current = index; loadChannels(); showChannels();
+                    })
+                .setPositiveButton("Сохранить", null).create();
+        dialog.setOnShowListener(d -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            String url = field.getText().toString().trim();
+            if (url.length() > 4096 || type(url) == null) {
+                field.setError("Нужна прямая ссылка HTTPS на .m3u8 или .mpd"); return;
+            }
+            preferences.edit().putString(overrideKey(ch.name),url).apply();
+            current = index; loadChannels(); dialog.dismiss(); showChannels();
+        }));
+        dialog.show();
+    }
+    private void importProvider() {
+        try {
+            Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            i.addCategory(Intent.CATEGORY_OPENABLE);
+            i.setType("*/*");
+            startActivityForResult(i, IMPORT_FILE);
+        } catch (ActivityNotFoundException ex) {
+            Toast.makeText(this,"Выбор файла недоступен. Используй «Ссылки каналов».",Toast.LENGTH_LONG).show();
+        }
+    }
+    @Override protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request,result,data);
+        if (request != IMPORT_FILE || result != RESULT_OK || data == null || data.getData() == null) return;
+        final Uri file = data.getData();
+        new Thread(() -> {
+            try (InputStream handle = getContentResolver().openInputStream(file)) {
+                if (handle == null) throw new java.io.IOException();
+                Map<String,String> sources = ProviderPlaylist.read(new InputStreamReader(handle,StandardCharsets.UTF_8));
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    if (sources.isEmpty()) {
+                        Toast.makeText(this,"В M3U нет подходящих адресов HTTPS HLS/DASH.",Toast.LENGTH_LONG).show(); return;
+                    }
+                    new AlertDialog.Builder(this).setTitle("Найдены ссылки: " + sources.size())
+                            .setMessage(android.text.TextUtils.join(", ",sources.keySet()) + "\nЗаменить для этих каналов сохранённые источники?")
+                            .setNegativeButton("Отмена",null).setPositiveButton("Сохранить",(d,w) -> {
+                                SharedPreferences.Editor edit = preferences.edit();
+                                for (Map.Entry<String,String> entry : sources.entrySet())
+                                    edit.putString(overrideKey(entry.getKey()),entry.getValue());
+                                edit.apply(); loadChannels(); showChannels();
+                            }).show();
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> {
+                    if (!isFinishing() && !isDestroyed())
+                        Toast.makeText(this,"Не удалось прочитать файл M3U.",Toast.LENGTH_LONG).show();
+                });
+            }
+        }, "sergo-m3u-import").start();
     }
     private void editStream() {
         EditText input = new EditText(this);
@@ -180,6 +375,7 @@ public final class MainActivity extends Activity {
         dialog.show();
     }
     private void open(int index) {
+        if (channels.get(index).type == null) { editChannel(index); return; }
         release();
         current = index; watching = true; rendered = false; retryButton = null;
         preferences.edit().putInt("last_channel", current).apply();
@@ -253,7 +449,13 @@ public final class MainActivity extends Activity {
         if (old != null) old.release();
     }
     private void release() { releasePlayer(); video = null; }
-    private void shift(int step) { open((current + step + channels.size()) % channels.size()); }
+    private void shift(int step) {
+        int size = channels.size(), next = current;
+        for (int i = 0; i < size; i++) {
+            next = (next + step + size) % size;
+            if (channels.get(next).type != null) { open(next); return; }
+        }
+    }
     @Override public boolean dispatchKeyEvent(KeyEvent event) {
         if (watching && event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
             switch (event.getKeyCode()) {
