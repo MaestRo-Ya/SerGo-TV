@@ -31,9 +31,11 @@ import java.util.Locale;
 
 public final class MainActivity extends Activity {
     private static final class Channel {
-        final String name, url, type;
-        Channel(String name, String url, String type) {
+        final String name, url, type, mark;
+        final int tone, accent;
+        Channel(String name, String url, String type, String mark, int tone, int accent) {
             this.name = name; this.url = url; this.type = type;
+            this.mark = mark; this.tone = tone; this.accent = accent;
         }
     }
 
@@ -73,21 +75,35 @@ public final class MainActivity extends Activity {
         if (path.endsWith(".mpd")) return MimeTypes.APPLICATION_MPD;
         return null;
     }
-    private void add(String name, String url) {
+    private void add(String name, String url, String mark, int tone, int accent) {
         String mime = type(url);
-        if (mime != null) channels.add(new Channel(name, url, mime));
+        if (mime != null) channels.add(new Channel(name, url, mime, mark, tone, accent));
+    }
+    private void icon(TextView view, Channel ch) {
+        view.setCompoundDrawables(new ChannelBadge(ch.mark, ch.tone, ch.accent, dp(58), dp(36)), null, null, null);
+        view.setCompoundDrawablePadding(dp(12));
+        view.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
     }
     private void loadChannels() {
         channels.clear();
-        // Official broadcaster domains or CDNs used by the broadcasters.
-        add("МИР", "https://hls-mirtv.cdnvideo.ru/mirtv-parampublish/mirtv_2500/playlist.m3u8");
-        add("МИР 24", "https://hls-mirtv.cdnvideo.ru/mirtv-parampublish/mir24_2500/playlist.m3u8");
-        add("РБК", "https://online-video.rbc.ru/online2/rbctv.m3u8");
-        add("ТВ Центр", "https://tvc-hls.cdnvideo.ru/tvc-res/smil:vd9221.smil/playlist.m3u8");
-        add("С1 Сургут", "https://sitv.ru/hls/stv.m3u8");
-        add("Самара ГИС", "https://tv.samaragis.ru/new/new/tracks-v1a1/mono.m3u8");
-        add("Союз", "https://hls-tvsoyuz.cdnvideo.ru/tvsoyuz/soyuz/playlist.m3u8");
-        add("Мой поток", preferences.getString("custom_url", ""));
+        // Public direct feeds. The local badges do not depend on the streams.
+        add("МИР", "https://hls-mirtv.cdnvideo.ru/mirtv-parampublish/mirtv_2500/playlist.m3u8", "МИР", 0xff135b53, 0xff8decac);
+        add("МИР 24", "https://hls-mirtv.cdnvideo.ru/mirtv-parampublish/mir24_2500/playlist.m3u8", "М24", 0xff19496d, 0xff80d8f7);
+        add("РБК", "https://online-video.rbc.ru/online2/rbctv.m3u8", "РБК", 0xff166044, 0xffa6edb8);
+        add("ТВ Центр", "https://tvc-hls.cdnvideo.ru/tvc-res/smil:vd9221.smil/playlist.m3u8", "ТВЦ", 0xff283f81, 0xffa9bdff);
+        add("С1 Сургут", "https://sitv.ru/hls/stv.m3u8", "С1", 0xff742c65, 0xffffc3ed);
+        add("Самара ГИС", "https://tv.samaragis.ru/new/new/tracks-v1a1/mono.m3u8", "ГИС", 0xff146071, 0xffa4ebff);
+        add("Союз", "https://hls-tvsoyuz.cdnvideo.ru/tvsoyuz/soyuz/playlist.m3u8", "СОЮЗ", 0xff614c26, 0xfffcd27a);
+        add("Толк (Барнаул)", "https://live-tolknews.cdnvideo.ru/tolknews/stream/playlist.m3u8", "ТОЛК", 0xff773510, 0xffffc698);
+        add("Телеканал 86", "https://sitv.ru/hls/s86.m3u8", "86", 0xff623987, 0xffdfb8ff);
+        add("Тамыр", "https://bstonline.mediacdn.ru/cdn/tamyr/playlist.m3u8", "ТМР", 0xff764451, 0xffffcde6);
+        add("Хузур ТВ", "https://hls-mycdn08724960135.cdnvideo.ru/mycdn08724960135/stream1/playlist.m3u8", "ХЗР", 0xff20663e, 0xffa6efbc);
+        add("Россия 1", "https://live.smotrim.ru/vgtrk/0/russia1-hd/index.m3u8", "Р1", 0xff284f99, 0xfffcc0b9);
+        add("Россия 24", "https://live.smotrim.ru/vgtrk/0/russia24-hd/index.m3u8", "Р24", 0xff114d8a, 0xfffcc0b9);
+        add("Культура", "https://stream.smotrim.ru/hls2/russia_k/playlist_4.m3u8", "К", 0xff80304b, 0xffffcae4);
+        add("360", "https://cdn-evacoder-tv.facecast.io/evacoder_hls_hi/CkxfR1xNUAJwTgtXTBZTAJli/index.m3u8", "360", 0xff12615f, 0xff9bf2e2);
+        add("Енисей", "https://hls-eniseytv.cdnvideo.ru/eniseytv/stream1/playlist.m3u8", "ЕН", 0xff237159, 0xffadf1c8);
+        add("Мой поток", preferences.getString("custom_url", ""), "▶", 0xff334c68, 0xffabdaff);
     }
     private int dp(int n) { return Math.round(getResources().getDisplayMetrics().density * n); }
     private TextView text(String label, int size) {
@@ -131,8 +147,10 @@ public final class MainActivity extends Activity {
         for (int i=0; i<channels.size(); i++) {
             final int index = i;
             Button b = button(channels.get(i).name, v -> open(index));
-            b.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
-            list.addView(b, new LinearLayout.LayoutParams(-1,dp(48)));
+            icon(b, channels.get(i));
+            b.setSingleLine(true);
+            b.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            list.addView(b, new LinearLayout.LayoutParams(-1,dp(56)));
             if (i == current) selected = b;
         }
         list.addView(button("Свой адрес HLS / DASH", v -> editStream()));
@@ -207,7 +225,10 @@ public final class MainActivity extends Activity {
     }
     private void showOverlay(String message) {
         overlay.removeAllViews();
-        overlay.addView(text(channels.get(current).name, 24));
+        Channel ch = channels.get(current);
+        TextView channelTitle = text(ch.name, 24);
+        icon(channelTitle, ch);
+        overlay.addView(channelTitle);
         overlay.addView(text(message, 17));
         overlay.setVisibility(View.VISIBLE);
     }
