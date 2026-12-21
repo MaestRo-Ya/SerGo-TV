@@ -9,14 +9,15 @@ import java.util.Locale;
 import java.util.Map;
 
 final class ProviderPlaylist {
-    static final int MAX_EXTRA = 1200;
-    private static final int MAX_CHARS = 6_000_000;
+    static final int MAX_EXTRA = 5000;
+    private static final int MAX_CHARS = 16_000_000;
     private ProviderPlaylist() {}
 
     static final class Result {
         final Map<String,String> known = new LinkedHashMap<>();
         final Map<String,String> extra = new LinkedHashMap<>();
-        int skipped, capped;
+        int skipped, http, capped;
+        boolean hls, html, header;
         boolean fileLimit;
     }
     static boolean isHttps(String url) {
@@ -47,15 +48,29 @@ final class ProviderPlaylist {
             remaining -= line.length()+1;
             if (remaining <= 0) { result.fileLimit = true; break; }
             line = line.trim();
-            if (line.startsWith("#EXTINF:")) {
+            if (line.startsWith("\uFEFF")) line = line.substring(1).trim();
+            if (line.regionMatches(true,0,"#EXTM3U",0,7)) result.header = true;
+            if (line.startsWith("#EXT-X-TARGETDURATION:") || line.startsWith("#EXT-X-STREAM-INF:") ||
+                    line.startsWith("#EXT-X-MEDIA-SEQUENCE:")) result.hls = true;
+            if (line.regionMatches(true,0,"<!doctype html",0,14) ||
+                    line.regionMatches(true,0,"<html",0,5)) result.html = true;
+            if (line.regionMatches(true,0,"#EXTINF:",0,8)) {
                 name = tidy(displayName(line));
+                if (name.isEmpty() && !result.hls) {
+                    java.util.regex.Matcher m = java.util.regex.Pattern.compile("(?i)(?:^|\\s)tvg-name=\"([^\"]+)\"").matcher(line);
+                    if (m.find()) name = tidy(m.group(1));
+                }
             } else if (!line.isEmpty() && !line.startsWith("#")) {
                 if (name == null || name.isEmpty()) { name = null; continue; }
-                if (!isHttps(line)) { result.skipped++; name = null; continue; }
+                if (!isHttps(line)) {
+                    if (line.regionMatches(true,0,"http://",0,7)) result.http++;
+                    else result.skipped++;
+                    name = null; continue;
+                }
                 URI u = URI.create(line);
                 String path = u.getPath() == null ? "" : u.getPath().toLowerCase(Locale.ROOT);
                 // Do not carry links to websites or known non-live catalogue paths.
-                if (path.matches(".*\\.(?:html?|php|m3u|json|mp4|mkv|avi|mov|jpg|png)$")
+                if (path.matches(".*\\.(?:html?|m3u|json|mp4|mkv|avi|mov|jpg|png)$")
                         || path.matches(".*/(?:movie|series|vod)/.*")) {
                     result.skipped++; name = null; continue;
                 }
@@ -64,13 +79,18 @@ final class ProviderPlaylist {
                 if (known == null) known = builtins.get(k);
                 if (known != null) {
                     result.known.putIfAbsent(known,line);
-                } else if (!k.isEmpty()) {
+                }
+                // Catalogue matches also belong in the playlist tab. Preserve distinct imported
+                // variants (HD/SD etc.), but suppress exact duplicate channel/source pairs.
+                if (!k.isEmpty()) {
+                    String entry = name.toUpperCase(Locale.ROOT) + "\n" + line;
                     if (result.extra.size() >= MAX_EXTRA) result.capped++;
-                    else result.extra.putIfAbsent(k,name+"\n"+line);
+                    else result.extra.putIfAbsent(entry,name+"\n"+line);
                 }
                 name = null;
             }
         }
+        if (result.hls || result.html) { result.known.clear(); result.extra.clear(); }
         return result;
     }
     private static String displayName(String s) {

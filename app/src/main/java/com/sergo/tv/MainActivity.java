@@ -31,7 +31,13 @@ import android.widget.Toast;
 import android.view.ViewGroup;
 import java.io.InputStream;
 import java.io.ByteArrayOutputStream;
-import java.io.InputStreamReader;
+import java.io.StringReader;
+import java.io.IOException;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.ByteBuffer;
+import java.nio.charset.Charset;
+import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import java.util.LinkedHashMap;
@@ -65,6 +71,8 @@ public final class MainActivity extends Activity {
     private final ArrayList<Channel> channels = new ArrayList<>();
     private final Handler handler = new Handler(Looper.getMainLooper());
     private static final int IMPORT_FILE = 29;
+    private static final int MAX_IMPORT_BYTES = 24 * 1024 * 1024;
+    private boolean importing;
     private static final int ART_W = 176, ART_H = 100, ART_COLS = 5;
     private final Bitmap[] art = new Bitmap[39];
     private static final int ON_AIR=0, PLAYLIST=1, NO_STREAM=2, RADIO=3;
@@ -326,7 +334,7 @@ public final class MainActivity extends Activity {
         LinearLayout tools = new LinearLayout(this);
         Button importButton=button("Импорт M3U", v -> importProvider());
         tools.addView(importButton, new LinearLayout.LayoutParams(0, dp(48), 1));
-        if (tab==PLAYLIST && !indices.isEmpty())
+        if (tab==PLAYLIST && tabCount(PLAYLIST)>0)
             tools.addView(button("Очистить M3U",v -> clearImported()),new LinearLayout.LayoutParams(0,dp(48),1));
         else
             tools.addView(button("Ссылки каналов", v -> sourceMenu()), new LinearLayout.LayoutParams(0, dp(48), 1));
@@ -449,14 +457,82 @@ public final class MainActivity extends Activity {
         dialog.show();
     }
     private void importProvider() {
-        try {
-            Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-            i.addCategory(Intent.CATEGORY_OPENABLE);
-            i.setType("*/*");
-            startActivityForResult(i, IMPORT_FILE);
-        } catch (ActivityNotFoundException ex) {
-            Toast.makeText(this,"Выбор файла недоступен. Используй «Ссылки каналов».",Toast.LENGTH_LONG).show();
+        if (importing) return;
+        new AlertDialog.Builder(this).setTitle("Импорт M3U")
+            .setItems(new String[]{"Выбрать файл M3U", "Вставить HTTPS-ссылку на плейлист"}, (d, w) -> {
+                if (w == 0) pickPlaylistFile(); else enterPlaylistUrl();
+            }).setNegativeButton("Отмена",null).show();
+    }
+    private void pickPlaylistFile() {
+        for (String action : new String[]{Intent.ACTION_OPEN_DOCUMENT, Intent.ACTION_GET_CONTENT}) {
+            try {
+                Intent i = new Intent(action);
+                i.addCategory(Intent.CATEGORY_OPENABLE);
+                i.setType("*/*");
+                startActivityForResult(i, IMPORT_FILE); return;
+            } catch (ActivityNotFoundException ignored) { }
         }
+        new AlertDialog.Builder(this).setTitle("Нет приложения для выбора файлов")
+            .setMessage("На этой приставке можно вставить HTTPS-ссылку на плейлист вместо выбора файла.")
+            .setNegativeButton("Закрыть",null)
+            .setPositiveButton("Вставить ссылку",(d,w)->enterPlaylistUrl()).show();
+    }
+    private void enterPlaylistUrl() {
+        EditText input = new EditText(this);
+        input.setSingleLine(true);
+        input.setHint("https://…");
+        input.setInputType(android.text.InputType.TYPE_CLASS_TEXT |
+            android.text.InputType.TYPE_TEXT_VARIATION_URI | android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        AlertDialog d = new AlertDialog.Builder(this).setTitle("Ссылка на плейлист M3U")
+            .setMessage("Вставь ссылку на M3U из личного кабинета, не адрес страницы с каналами.")
+            .setView(input).setNegativeButton("Отмена",null).setPositiveButton("Загрузить",null).create();
+        d.setOnShowListener(ignored -> d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            String link=input.getText().toString().trim();
+            if (!ProviderPlaylist.isHttps(link)) { input.setError("Нужна полная HTTPS-ссылка"); return; }
+            d.dismiss(); readPlaylist(null,link);
+        })); d.show();
+    }
+    private static String readM3uBody(InputStream in) throws IOException {
+        if (in==null) throw new IOException("Файл не прочитан.");
+        ByteArrayOutputStream out=new ByteArrayOutputStream();
+        byte[] buffer=new byte[8192];
+        int n;
+        while ((n=in.read(buffer))!=-1) {
+            if (out.size()+n>MAX_IMPORT_BYTES)
+                throw new PlaylistError("Плейлист больше 24 МБ. Экспортируй только нужные группы.");
+            out.write(buffer,0,n);
+        }
+        byte[] bytes=out.toByteArray();
+        if (bytes.length>=2 && ((bytes[0]==(byte)255 && bytes[1]==(byte)254) ||
+                                (bytes[0]==(byte)254 && bytes[1]==(byte)255)))
+            return new String(bytes,StandardCharsets.UTF_16);
+        try { return StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString(); }
+        catch (CharacterCodingException ignored) { return new String(bytes,Charset.forName("windows-1251")); }
+    }
+    private static final class PlaylistError extends IOException {
+        PlaylistError(String hint) { super(hint); }
+    }
+    private static String downloadM3u(String link) throws IOException {
+        for (int i=0;i<5;i++) {
+            if (!ProviderPlaylist.isHttps(link)) throw new PlaylistError("Сервис перенаправляет на адрес без HTTPS.");
+            URL url=new URL(link);
+            HttpURLConnection c=(HttpURLConnection)url.openConnection();
+            c.setInstanceFollowRedirects(false);
+            c.setConnectTimeout(10000); c.setReadTimeout(15000);
+            try {
+                int status=c.getResponseCode();
+                if (status==301 || status==302 || status==303 || status==307 || status==308) {
+                    String next=c.getHeaderField("Location");
+                    if (next==null) break;
+                    link=new URL(url,next).toExternalForm(); continue;
+                }
+                if (status==401||status==403)
+                    throw new PlaylistError("Сервис отклонил ссылку ("+status+"). Возьми свежую ссылку на M3U в личном кабинете.");
+                if (status!=200) throw new PlaylistError("Сервис не отдал плейлист (код "+status+").");
+                try (InputStream in=c.getInputStream()) { return readM3uBody(in); }
+            } finally { c.disconnect(); }
+        }
+        throw new PlaylistError("Слишком много перенаправлений. Проверь ссылку на M3U.");
     }
     private void clearImported() {
         new AlertDialog.Builder(this).setTitle("Очистить вкладку Antenna / M3U?")
@@ -469,15 +545,25 @@ public final class MainActivity extends Activity {
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request,result,data);
         if (request != IMPORT_FILE || result != RESULT_OK || data == null || data.getData() == null) return;
-        final Uri file = data.getData();
+        readPlaylist(data.getData(),null);
+    }
+    private void importMessage(String message) {
+        new AlertDialog.Builder(this).setTitle("Импорт M3U").setMessage(message)
+            .setPositiveButton("Понятно",null).show();
+    }
+    private void readPlaylist(Uri file, String link) {
+        if (importing) return;
+        importing=true;
+        Toast.makeText(this,"Читаю плейлист…",Toast.LENGTH_SHORT).show();
         Map<String,String> builtins=new LinkedHashMap<>();
         for (Channel c : channels) if (configurable(c))
             builtins.putIfAbsent(ProviderPlaylist.key(c.name),c.name);
         new Thread(() -> {
-            try (InputStream handle = getContentResolver().openInputStream(file)) {
-                if (handle == null) throw new java.io.IOException();
-                ProviderPlaylist.Result sources = ProviderPlaylist.read(
-                        new InputStreamReader(handle,StandardCharsets.UTF_8),builtins);
+            try {
+                String body;
+                if (link!=null) body=downloadM3u(link);
+                else try (InputStream in=getContentResolver().openInputStream(file)) { body=readM3uBody(in); }
+                ProviderPlaylist.Result sources=ProviderPlaylist.read(new StringReader(body),builtins);
                 JSONArray a=new JSONArray();
                 for (String value : sources.extra.values()) {
                     int cut=value.indexOf('\n');
@@ -485,30 +571,37 @@ public final class MainActivity extends Activity {
                 }
                 String json=a.toString();
                 runOnUiThread(() -> {
+                    importing=false;
                     if (isFinishing() || isDestroyed()) return;
-                    if (sources.known.isEmpty() && a.length()==0) {
-                        Toast.makeText(this,"В файле нет подходящих каналов с HTTPS-потоками.",Toast.LENGTH_LONG).show(); return;
+                    if (a.length()==0) {
+                        String reason=sources.hls?"Это поток одного канала, а не список. Вставь его в «Свой поток».":
+                            sources.html?"Вместо M3U получена веб-страница. Скачай файл M3U в личном кабинете или скопируй именно ссылку на плейлист.":
+                            sources.http>0?"Найдено HTTP-ссылок: "+sources.http+". Для импорта нужны HTTPS-ссылки. Уточни у провайдера, есть ли HTTPS-версия плейлиста.":
+                            "Не найдено каналов с прямыми HTTPS-ссылками. Проверь, что выбран файл M3U со списком каналов.";
+                        importMessage(reason); return;
                     }
-                    String summary="Новых во вкладке Antenna / M3U: "+a.length()+
-                        "\nОбновляемых встроенных источников: "+sources.known.size()+
-                        (sources.skipped>0?"\nПропущено не-HTTPS или не-видео: "+sources.skipped:"")+
-                        (sources.capped>0||sources.fileLimit?"\nДостигнут лимит. Для остальных экспортируй файл с нужными группами.":"")+
-                        (a.length()>0?"\nНовый список заменит предыдущий импорт.":"");
+                    String summary="Каналов во вкладке Antenna / M3U: "+a.length()+
+                        "\nИз них совпадений с каталогом: "+sources.known.size()+
+                        (sources.http+sources.skipped>0?"\nПропущено неподходящих ссылок: "+(sources.http+sources.skipped):"")+
+                        (sources.capped>0||sources.fileLimit?"\nВ списке не все каналы: достигнут лимит импорта.":"")+
+                        "\nНовый список заменит предыдущий импорт.";
                     new AlertDialog.Builder(this).setTitle("Импорт каналов")
                             .setMessage(summary)
                             .setNegativeButton("Отмена",null).setPositiveButton("Сохранить",(d,w) -> {
-                                SharedPreferences.Editor edit = preferences.edit();
+                                SharedPreferences.Editor edit=preferences.edit();
                                 for (Map.Entry<String,String> entry : sources.known.entrySet())
                                     edit.putString(overrideKey(entry.getKey()),entry.getValue());
-                                if (a.length()>0) edit.putString(EXTRA_KEY,json);
-                                edit.apply(); loadChannels(); current=0;
-                                tab=a.length()>0?PLAYLIST:ON_AIR; showChannels();
+                                edit.putString(EXTRA_KEY,json).apply();
+                                loadChannels(); current=0; tab=PLAYLIST; filter=""; showChannels();
                             }).show();
                 });
             } catch (Exception e) {
+                String hint=e instanceof PlaylistError?e.getMessage():
+                    link!=null?"Не удалось скачать плейлист. Проверь интернет или попробуй импортировать скачанный файл.":
+                    "Не удалось прочитать файл. Скачай его заново и выбери файл M3U.";
                 runOnUiThread(() -> {
-                    if (!isFinishing() && !isDestroyed())
-                        Toast.makeText(this,"Не удалось прочитать файл M3U.",Toast.LENGTH_LONG).show();
+                    importing=false;
+                    if (!isFinishing() && !isDestroyed()) importMessage(hint);
                 });
             }
         }, "sergo-m3u-import").start();
