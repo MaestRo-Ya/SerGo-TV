@@ -103,6 +103,10 @@ public final class MainActivity extends Activity {
         add("Культура", "https://stream.smotrim.ru/hls2/russia_k/playlist_4.m3u8", "К", 0xff80304b, 0xffffcae4);
         add("360", "https://cdn-evacoder-tv.facecast.io/evacoder_hls_hi/CkxfR1xNUAJwTgtXTBZTAJli/index.m3u8", "360", 0xff12615f, 0xff9bf2e2);
         add("Енисей", "https://hls-eniseytv.cdnvideo.ru/eniseytv/stream1/playlist.m3u8", "ЕН", 0xff237159, 0xffadf1c8);
+        add("НТВ", "https://cdn-dvr.ntv.ru/ntv0_hd/index.m3u8", "НТВ", 0xff116347, 0xffb7f0ac);
+        add("СТС", "https://cdn.ntv.ru/vitrina14/index.m3u8", "СТС", 0xff624908, 0xffffdd6b);
+        add("ТНТ", "https://cdn.ntv.ru/vitrina17/index.m3u8", "ТНТ", 0xff4d2474, 0xffeed0ff);
+        add("ТВ-3", "https://cdn.ntv.ru/vitrina16/index.m3u8", "ТВ-3", 0xff254a89, 0xffa2d6ff);
         add("Мой поток", preferences.getString("custom_url", ""), "▶", 0xff334c68, 0xffabdaff);
     }
     private int dp(int n) { return Math.round(getResources().getDisplayMetrics().density * n); }
