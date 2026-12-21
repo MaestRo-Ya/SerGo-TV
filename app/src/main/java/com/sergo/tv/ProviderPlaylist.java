@@ -1,6 +1,5 @@
 package com.sergo.tv;
 
-import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.Reader;
 import java.net.URI;
@@ -9,16 +8,14 @@ import java.util.Locale;
 import java.util.Map;
 
 final class ProviderPlaylist {
-    static final int MAX_EXTRA = 5000;
-    private static final int MAX_CHARS = 16_000_000;
+    static final int MAX_ENTRIES = 50_000;
+    private static final int MAX_LINE = 16_384;
     private ProviderPlaylist() {}
 
     static final class Result {
         final Map<String,String> known = new LinkedHashMap<>();
-        final Map<String,String> extra = new LinkedHashMap<>();
-        int skipped, http, capped;
+        int entries, skipped, http, capped;
         boolean hls, html, header;
-        boolean fileLimit;
     }
     static boolean isHttps(String url) {
         if (url == null || url.length() > 4096) return false;
@@ -37,17 +34,41 @@ final class ProviderPlaylist {
         s = s.replaceAll("[\\p{Cntrl}\\u200E\\u200F\\u202A-\\u202E\\u2066-\\u2069]", "").trim();
         return s.length() > 88 ? s.substring(0,88) : s;
     }
-    static Result read(Reader source, Map<String,String> builtins) throws IOException {
+    interface Sink {
+        boolean add(String name, String url) throws IOException;
+    }
+    private static final class Lines {
+        final Reader source;
+        final char[] page = new char[16384];
+        final StringBuilder line = new StringBuilder();
+        int pos, end;
+        boolean oversized, skipLf;
+        Lines(Reader source) { this.source=source; }
+        String next() throws IOException {
+            line.setLength(0); oversized=false;
+            for (;;) {
+                if (pos>=end) {
+                    end=source.read(page); pos=0;
+                    if (end<0) return line.length()==0&&!oversized?null:line.toString();
+                    if (end==0) continue;
+                }
+                char c=page[pos++];
+                if (skipLf) { skipLf=false; if (c=='\n') continue; }
+                if (c=='\r'||c=='\n') { skipLf=c=='\r'; return line.toString(); }
+                if (line.length()<MAX_LINE) line.append(c); else oversized=true;
+            }
+        }
+    }
+    static Result read(Reader source, Map<String,String> builtins, Sink sink) throws IOException {
+        return read(source,builtins,sink,MAX_ENTRIES);
+    }
+    static Result read(Reader source, Map<String,String> builtins, Sink sink, int limit) throws IOException {
         Result result = new Result();
-        BufferedReader br = new BufferedReader(source);
-        String name = null;
-        int remaining = MAX_CHARS;
-        while (remaining > 0) {
-            String line = br.readLine();
-            if (line == null) break;
-            remaining -= line.length()+1;
-            if (remaining <= 0) { result.fileLimit = true; break; }
-            line = line.trim();
+        Lines lines=new Lines(source);
+        String name = null, line;
+        while ((line=lines.next())!=null) {
+            if (lines.oversized) { result.skipped++; name=null; continue; }
+            line=line.trim();
             if (line.startsWith("\uFEFF")) line = line.substring(1).trim();
             if (line.regionMatches(true,0,"#EXTM3U",0,7)) result.header = true;
             if (line.startsWith("#EXT-X-TARGETDURATION:") || line.startsWith("#EXT-X-STREAM-INF:") ||
@@ -74,23 +95,15 @@ final class ProviderPlaylist {
                         || path.matches(".*/(?:movie|series|vod)/.*")) {
                     result.skipped++; name = null; continue;
                 }
-                String k = key(name);
+                if (result.entries>=limit) { result.capped++; name=null; continue; }
+                if (sink.add(name,line)) result.entries++;
                 String known = channel(name);
-                if (known == null) known = builtins.get(k);
-                if (known != null) {
-                    result.known.putIfAbsent(known,line);
-                }
-                // Catalogue matches also belong in the playlist tab. Preserve distinct imported
-                // variants (HD/SD etc.), but suppress exact duplicate channel/source pairs.
-                if (!k.isEmpty()) {
-                    String entry = name.toUpperCase(Locale.ROOT) + "\n" + line;
-                    if (result.extra.size() >= MAX_EXTRA) result.capped++;
-                    else result.extra.putIfAbsent(entry,name+"\n"+line);
-                }
+                if (known == null) known = builtins.get(key(name));
+                if (known != null) result.known.putIfAbsent(known,line);
                 name = null;
             }
         }
-        if (result.hls || result.html) { result.known.clear(); result.extra.clear(); }
+        if (result.hls || result.html) { result.known.clear(); result.entries=0; }
         return result;
     }
     private static String displayName(String s) {

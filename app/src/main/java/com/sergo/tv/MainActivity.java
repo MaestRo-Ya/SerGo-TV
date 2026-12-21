@@ -31,13 +31,14 @@ import android.widget.Toast;
 import android.view.ViewGroup;
 import java.io.InputStream;
 import java.io.ByteArrayOutputStream;
-import java.io.StringReader;
 import java.io.IOException;
 import java.net.HttpURLConnection;
 import java.net.URL;
-import java.nio.ByteBuffer;
-import java.nio.charset.Charset;
-import java.nio.charset.CharacterCodingException;
+import java.io.File;
+import java.io.Reader;
+import android.database.Cursor;
+import android.database.sqlite.SQLiteDatabase;
+import android.database.sqlite.SQLiteStatement;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import java.util.LinkedHashMap;
@@ -58,20 +59,25 @@ public final class MainActivity extends Activity {
     private static final class Channel {
         final String name, url, type, standard, mark;
         final int tone, accent, icon;
+        final long playlistId;
         final boolean external, radio;
         Channel(String name, String url, String type, String standard, String mark,
                 int tone, int accent, int icon, boolean external, boolean radio) {
+            this(name,url,type,standard,mark,tone,accent,icon,external,radio,0);
+        }
+        Channel(String name, String url, String type, String standard, String mark,
+                int tone, int accent, int icon, boolean external, boolean radio, long playlistId) {
+            this.playlistId=playlistId;
             this.name = name; this.url = url; this.type = type; this.standard = standard;
             this.mark = mark; this.tone = tone; this.accent = accent;
             this.icon = icon; this.external = external; this.radio = radio;
         }
-        boolean playable() { return !url.isEmpty(); }
+        boolean playable() { return playlistId!=0 || !url.isEmpty(); }
     }
 
     private final ArrayList<Channel> channels = new ArrayList<>();
     private final Handler handler = new Handler(Looper.getMainLooper());
     private static final int IMPORT_FILE = 29;
-    private static final int MAX_IMPORT_BYTES = 24 * 1024 * 1024;
     private boolean importing;
     private static final int ART_W = 176, ART_H = 100, ART_COLS = 5;
     private final Bitmap[] art = new Bitmap[39];
@@ -126,10 +132,31 @@ public final class MainActivity extends Activity {
         if (ProviderPlaylist.isHttps(active) || url.isEmpty() && ProviderPlaylist.channel(name) != null)
             channels.add(new Channel(name,active,type(active),url,mark,tone,accent,icon,false,false));
     }
+    private File playlistFile() { return new File(getFilesDir(),"playlist.sqlite"); }
+    private SQLiteDatabase openPlaylist() {
+        return SQLiteDatabase.openDatabase(playlistFile().getPath(),null,SQLiteDatabase.OPEN_READONLY);
+    }
+    private String sourceFor(Channel ch) {
+        if (ch.playlistId==0) return ch.url;
+        try (SQLiteDatabase db=openPlaylist();
+             Cursor c=db.rawQuery("SELECT url FROM channels WHERE id=?",
+                    new String[]{Long.toString(ch.playlistId)})) {
+            return c.moveToFirst()?c.getString(0):"";
+        } catch (android.database.SQLException e) { return ""; }
+    }
     private void addImported() {
+        if (playlistFile().isFile()) {
+            try (SQLiteDatabase db=openPlaylist();
+                 Cursor c=db.rawQuery("SELECT id,name FROM channels ORDER BY id",null)) {
+                while (c.moveToNext())
+                    channels.add(new Channel(c.getString(1),"",null,"","▶",
+                        0xff334c68,0xffabdaff,-1,true,false,c.getLong(0)));
+            } catch (android.database.SQLException ignored) { }
+            return;
+        }
         try {
             JSONArray a = new JSONArray(preferences.getString(EXTRA_KEY,"[]"));
-            for (int i=0; i<a.length() && i<ProviderPlaylist.MAX_EXTRA; i++) {
+            for (int i=0; i<a.length() && i<5000; i++) {
                 JSONArray row = a.optJSONArray(i);
                 if (row == null) continue;
                 String name=row.optString(0), url=row.optString(1);
@@ -492,27 +519,28 @@ public final class MainActivity extends Activity {
             d.dismiss(); readPlaylist(null,link);
         })); d.show();
     }
-    private static String readM3uBody(InputStream in) throws IOException {
-        if (in==null) throw new IOException("Файл не прочитан.");
-        ByteArrayOutputStream out=new ByteArrayOutputStream();
-        byte[] buffer=new byte[8192];
-        int n;
-        while ((n=in.read(buffer))!=-1) {
-            if (out.size()+n>MAX_IMPORT_BYTES)
-                throw new PlaylistError("Плейлист больше 24 МБ. Экспортируй только нужные группы.");
-            out.write(buffer,0,n);
+    private static ProviderPlaylist.Result parsePlaylist(File output, InputStream in,
+            Map<String,String> builtins) throws IOException {
+        try (SQLiteDatabase db=SQLiteDatabase.openOrCreateDatabase(output,null);
+             Reader reader=PlaylistInput.open(in)) {
+            db.execSQL("CREATE TABLE channels (id INTEGER PRIMARY KEY, name TEXT NOT NULL, " +
+                "url TEXT NOT NULL, UNIQUE(name,url))");
+            db.beginTransaction();
+            try (SQLiteStatement ins=db.compileStatement(
+                "INSERT OR IGNORE INTO channels(name,url) VALUES(?,?)")) {
+                ProviderPlaylist.Result result=ProviderPlaylist.read(reader,builtins,(name,url)->{
+                    ins.bindString(1,name); ins.bindString(2,url);
+                    return ins.executeInsert()!=-1;
+                });
+                db.setTransactionSuccessful(); return result;
+            } finally { db.endTransaction(); }
         }
-        byte[] bytes=out.toByteArray();
-        if (bytes.length>=2 && ((bytes[0]==(byte)255 && bytes[1]==(byte)254) ||
-                                (bytes[0]==(byte)254 && bytes[1]==(byte)255)))
-            return new String(bytes,StandardCharsets.UTF_16);
-        try { return StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString(); }
-        catch (CharacterCodingException ignored) { return new String(bytes,Charset.forName("windows-1251")); }
     }
     private static final class PlaylistError extends IOException {
         PlaylistError(String hint) { super(hint); }
     }
-    private static String downloadM3u(String link) throws IOException {
+    private static ProviderPlaylist.Result downloadM3u(String link, File output,
+            Map<String,String> builtins) throws IOException {
         for (int i=0;i<5;i++) {
             if (!ProviderPlaylist.isHttps(link)) throw new PlaylistError("Сервис перенаправляет на адрес без HTTPS.");
             URL url=new URL(link);
@@ -529,7 +557,7 @@ public final class MainActivity extends Activity {
                 if (status==401||status==403)
                     throw new PlaylistError("Сервис отклонил ссылку ("+status+"). Возьми свежую ссылку на M3U в личном кабинете.");
                 if (status!=200) throw new PlaylistError("Сервис не отдал плейлист (код "+status+").");
-                try (InputStream in=c.getInputStream()) { return readM3uBody(in); }
+                try (InputStream in=c.getInputStream()) { return parsePlaylist(output,in,builtins); }
             } finally { c.disconnect(); }
         }
         throw new PlaylistError("Слишком много перенаправлений. Проверь ссылку на M3U.");
@@ -538,6 +566,8 @@ public final class MainActivity extends Activity {
         new AlertDialog.Builder(this).setTitle("Очистить вкладку Antenna / M3U?")
                 .setMessage("Встроенные каналы и настроенные вручную ссылки останутся.")
                 .setNegativeButton("Отмена",null).setPositiveButton("Очистить",(d,w)->{
+                    File saved=playlistFile();
+                    if (saved.exists() && !saved.delete()) { importMessage("Не удалось удалить сохранённый список."); return; }
                     preferences.edit().remove(EXTRA_KEY).apply();current=0;
                     loadChannels();showChannels();
                 }).show();
@@ -559,44 +589,52 @@ public final class MainActivity extends Activity {
         for (Channel c : channels) if (configurable(c))
             builtins.putIfAbsent(ProviderPlaylist.key(c.name),c.name);
         new Thread(() -> {
+            File stage=null;
             try {
-                String body;
-                if (link!=null) body=downloadM3u(link);
-                else try (InputStream in=getContentResolver().openInputStream(file)) { body=readM3uBody(in); }
-                ProviderPlaylist.Result sources=ProviderPlaylist.read(new StringReader(body),builtins);
-                JSONArray a=new JSONArray();
-                for (String value : sources.extra.values()) {
-                    int cut=value.indexOf('\n');
-                    if (cut>0) a.put(new JSONArray().put(value.substring(0,cut)).put(value.substring(cut+1)));
+                stage=File.createTempFile("m3u-stage-",".sqlite",getFilesDir());
+                final File pending=stage;
+                ProviderPlaylist.Result sources;
+                if (link!=null) sources=downloadM3u(link,stage,builtins);
+                else try (InputStream in=getContentResolver().openInputStream(file)) {
+                    sources=parsePlaylist(stage,in,builtins);
                 }
-                String json=a.toString();
                 runOnUiThread(() -> {
-                    importing=false;
-                    if (isFinishing() || isDestroyed()) return;
-                    if (a.length()==0) {
+                    if (isFinishing() || isDestroyed()) { pending.delete(); return; }
+                    if (sources.entries==0) {
+                        importing=false; pending.delete();
                         String reason=sources.hls?"Это поток одного канала, а не список. Вставь его в «Свой поток».":
                             sources.html?"Вместо M3U получена веб-страница. Скачай файл M3U в личном кабинете или скопируй именно ссылку на плейлист.":
                             sources.http>0?"Найдено HTTP-ссылок: "+sources.http+". Для импорта нужны HTTPS-ссылки. Уточни у провайдера, есть ли HTTPS-версия плейлиста.":
                             "Не найдено каналов с прямыми HTTPS-ссылками. Проверь, что выбран файл M3U со списком каналов.";
                         importMessage(reason); return;
                     }
-                    String summary="Каналов во вкладке Antenna / M3U: "+a.length()+
+                    String summary="Каналов во вкладке Antenna / M3U: "+sources.entries+
                         "\nИз них совпадений с каталогом: "+sources.known.size()+
                         (sources.http+sources.skipped>0?"\nПропущено неподходящих ссылок: "+(sources.http+sources.skipped):"")+
-                        (sources.capped>0||sources.fileLimit?"\nВ списке не все каналы: достигнут лимит импорта.":"")+
+                        (sources.capped>0?"\nПоказаны первые 50 000 каналов.":"")+
                         "\nНовый список заменит предыдущий импорт.";
-                    new AlertDialog.Builder(this).setTitle("Импорт каналов")
+                    AlertDialog confirm=new AlertDialog.Builder(this).setTitle("Импорт каналов")
                             .setMessage(summary)
                             .setNegativeButton("Отмена",null).setPositiveButton("Сохранить",(d,w) -> {
+                                try { android.system.Os.rename(pending.getPath(),playlistFile().getPath()); }
+                                catch (android.system.ErrnoException e) {
+                                    importMessage("Не удалось сохранить новый плейлист. Старый список не изменён.");
+                                    return;
+                                }
                                 SharedPreferences.Editor edit=preferences.edit();
                                 for (Map.Entry<String,String> entry : sources.known.entrySet())
                                     edit.putString(overrideKey(entry.getKey()),entry.getValue());
-                                edit.putString(EXTRA_KEY,json).apply();
+                                edit.remove(EXTRA_KEY).apply();
                                 loadChannels(); current=0; tab=PLAYLIST; filter=""; showChannels();
-                            }).show();
+                            }).create();
+                    confirm.setOnDismissListener(d->{ pending.delete(); importing=false; });
+                    confirm.show();
                 });
             } catch (Exception e) {
+                if (stage!=null) stage.delete();
                 String hint=e instanceof PlaylistError?e.getMessage():
+                    e instanceof android.database.sqlite.SQLiteFullException?
+                    "Не хватает свободного места. Освободи память приставки и повтори импорт.":
                     link!=null?"Не удалось скачать плейлист. Проверь интернет или попробуй импортировать скачанный файл.":
                     "Не удалось прочитать файл. Скачай его заново и выбери файл M3U.";
                 runOnUiThread(() -> {
@@ -679,7 +717,10 @@ public final class MainActivity extends Activity {
                 failure(desc);
             }
         });
-        instance.setMediaItem(new MediaItem.Builder().setUri(ch.url).setMimeType(ch.type).build());
+        String resolved=sourceFor(ch);
+        if (resolved.isEmpty()) { failure("Не удалось прочитать ссылку из плейлиста."); return; }
+        instance.setMediaItem(new MediaItem.Builder().setUri(resolved)
+                .setMimeType(ch.playlistId==0?ch.type:type(resolved)).build());
         handler.postDelayed(startupDeadline, 25000);
         instance.prepare();
         instance.play();
