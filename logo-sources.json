@@ -98,5 +98,41 @@
   [
     "viju TV1000 romantica",
     "https://rnnxdki1nv.a.trbcdn.net/ioss(quality=86)/viasat/production/tvchannels/dc243048-c5ad-4ccc-86c6-3a480874ec29/logos/flo59mr6lh1jf68g3021urgwtd5k"
+  ],
+  [
+    "РЕН ТВ",
+    "https://api.ntv.ru/vitrina/static/images/logo/ren-tv.png"
+  ],
+  [
+    "Матч ТВ",
+    "https://api.ntv.ru/vitrina/static/images/logo/match.png"
+  ],
+  [
+    "Пятый канал",
+    "https://api.ntv.ru/vitrina/static/images/logo/5.png"
+  ],
+  [
+    "Карусель",
+    "https://api.ntv.ru/vitrina/static/images/logo/karusel.png"
+  ],
+  [
+    "ОТР",
+    "https://api.ntv.ru/vitrina/static/images/logo/otr.png"
+  ],
+  [
+    "Домашний",
+    "https://api.ntv.ru/vitrina/static/images/logo/domashniy.png"
+  ],
+  [
+    "Пятница",
+    "https://api.ntv.ru/vitrina/static/images/logo/pyatnica.png"
+  ],
+  [
+    "Звезда",
+    "https://api.ntv.ru/vitrina/static/images/logo/zvezda.png"
+  ],
+  [
+    "Муз-ТВ",
+    "https://api.ntv.ru/vitrina/static/images/logo/muz-tv.png"
   ]
 ]
