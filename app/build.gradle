@@ -2,7 +2,12 @@ plugins { id 'com.android.application' version '8.7.3' }
 android {
     namespace 'com.sergo.tv'
     compileSdk 35
-    testOptions { unitTests.includeAndroidResources = true }
+    testOptions {
+        unitTests.includeAndroidResources = true
+        unitTests.all {
+            testLogging { events "passed", "failed"; exceptionFormat "full"; showStackTraces true }
+        }
+    }
     defaultConfig {
         applicationId 'com.sergo.tv.streams.v14'
         minSdk 23
