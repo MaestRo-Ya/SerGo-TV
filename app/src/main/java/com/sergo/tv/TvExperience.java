@@ -10,6 +10,11 @@ final class TvExperience {
     static String channelKey(String name, boolean external, boolean radio) {
         return (radio?"radio:":external?"m3u:":"tv:")+name.trim().toLowerCase(Locale.ROOT);
     }
+    static String effectiveSource(String manual, String imported, String builtIn) {
+        if (ProviderPlaylist.isHttps(manual)) return manual;
+        if (ProviderPlaylist.isHttps(imported)) return imported;
+        return ProviderPlaylist.isHttps(builtIn)?builtIn:"";
+    }
     static String resolution(int width, int height) {
         return width>0 && height>0 ?width+" × "+height:"";
     }

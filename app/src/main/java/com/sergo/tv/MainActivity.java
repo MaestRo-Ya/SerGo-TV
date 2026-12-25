@@ -88,6 +88,8 @@ public final class MainActivity extends Activity {
     private final android.util.LruCache<String,Bitmap> marks=new android.util.LruCache<>(96);
     private String filter="";
     private JSONObject catalog;
+    // Imports belong to the committed playlist database, never to manual preferences.
+    private final Map<String,String> importedSources=new LinkedHashMap<>();
     private static final String EXTRA_KEY="playlist-channels-v1";
     private int tab = ON_AIR;
     private ExoPlayer player;
@@ -139,8 +141,8 @@ public final class MainActivity extends Activity {
         return !ch.radio && !ch.external && !"Мой поток".equals(ch.name);
     }
     private void add(String name, String url, String mark, int tone, int accent) {
-        String active = preferences.getString(overrideKey(name),url);
-        if (!ProviderPlaylist.isHttps(active)) active = ProviderPlaylist.isHttps(url) ? url : "";
+        String active = TvExperience.effectiveSource(preferences.getString(overrideKey(name),""),
+            importedSources.get(name),url);
         int icon = channels.size() < 34 ? channels.size() : -1;
         if (ProviderPlaylist.isHttps(active) || url.isEmpty() && ProviderPlaylist.channel(name) != null)
             channels.add(new Channel(name,active,type(active),url,mark,tone,accent,icon,false,false));
@@ -156,6 +158,18 @@ public final class MainActivity extends Activity {
                     new String[]{Long.toString(ch.playlistId)})) {
             return c.moveToFirst()?c.getString(0):"";
         } catch (android.database.SQLException e) { return ""; }
+    }
+    private void loadImportedSources() {
+        importedSources.clear();
+        if (!playlistFile().isFile()) return;
+        try (SQLiteDatabase db=openPlaylist();
+             Cursor c=db.rawQuery("SELECT name,url FROM known_sources",null)) {
+            while (c.moveToNext()) importedSources.put(c.getString(0),c.getString(1));
+        } catch (android.database.SQLException ignored) {
+            // Pre-2.1 playlists have no known_sources table. Preserve legacy source:
+            // settings because their origin cannot safely be inferred.
+            importedSources.clear();
+        }
     }
     private void addImported() {
         if (playlistFile().isFile()) {
@@ -267,6 +281,7 @@ public final class MainActivity extends Activity {
     }
     private void loadChannels() {
         channels.clear();
+        loadImportedSources();
         // Public direct feeds. The local badges do not depend on the streams.
         add("МИР", "https://hls-mirtv.cdnvideo.ru/mirtv-parampublish/mirtv_2500/playlist.m3u8", "МИР", 0xff135b53, 0xff8decac);
         add("МИР 24", "https://hls-mirtv.cdnvideo.ru/mirtv-parampublish/mir24_2500/playlist.m3u8", "М24", 0xff19496d, 0xff80d8f7);
@@ -300,7 +315,7 @@ public final class MainActivity extends Activity {
         add("ОТР", "https://cdn.ntv.ru/vitrina19/index.m3u8", "ОТР", 0xff124e72, 0xffa4deff);
         add("Домашний", "https://cdn.ntv.ru/vitrina1/index.m3u8", "Д", 0xff743657, 0xffffc6db);
         add("Пятница", "https://cdn.ntv.ru/vitrina7/index.m3u8", "ПТ", 0xff416e35, 0xffcdf3ac);
-        add("Звезда", "https://cdn.ntv.ru/vitrina2/index.m3u8", "ЗВ", 0xff802f3d, 0xffffd0dd);
+        add("Звезда", "https://tvchannelstream1.tvzvezda.ru/cdn/tvzvezda/playlist.m3u8", "ЗВ", 0xff802f3d, 0xffffd0dd);
         add("Муз-ТВ", "https://cdn.ntv.ru/vitrina5/index.m3u8", "МУЗ", 0xff633779, 0xffeec5ff);
         add("Мой поток", preferences.getString("custom_url", ""), "▶", 0xff334c68, 0xffabdaff);
         addCatalogue();
@@ -324,8 +339,8 @@ public final class MainActivity extends Activity {
             if (r==null) continue;
             String name=r.optString(0), standard=r.optString(1);
             if (name.isEmpty()) continue;
-            String url=preferences.getString(overrideKey(name),standard);
-            if (!ProviderPlaylist.isHttps(url)) url=ProviderPlaylist.isHttps(standard)?standard:"";
+            String url=TvExperience.effectiveSource(preferences.getString(overrideKey(name),""),
+                importedSources.get(name),standard);
             channels.add(new Channel(name,url,type(url),standard,r.optString(2,"TV"),
                     0xff264662,0xff6dc8f5,r.optInt(4,-1),false,false));
         }
@@ -374,12 +389,14 @@ public final class MainActivity extends Activity {
         page.setBackgroundColor(0xff111824);
         LinearLayout header=new LinearLayout(this);
         header.setGravity(Gravity.CENTER_VERTICAL);
-        header.addView(text("SerGo TV 2.0",25),new LinearLayout.LayoutParams(0,dp(44),1));
+        header.addView(text("SerGo TV 2.1",25),new LinearLayout.LayoutParams(0,dp(44),1));
         if(lastIndex()>=0) {
             Button last=button("▶ Последний канал",v->resumeChannel());
             last.setTextSize(15);
             header.addView(last,new LinearLayout.LayoutParams(-2,dp(44)));
         }
+        Button cinema=button("▶ Кино и сериалы",v->startActivity(new Intent(this,MovieActivity.class)));
+        cinema.setTextSize(15);header.addView(cinema,new LinearLayout.LayoutParams(-2,dp(44)));
         page.addView(header);
         LinearLayout tabs=new LinearLayout(this);
         String[] tabNames={"Эфир","★ Избранное","Antenna / M3U","Радио","Без потока"};
@@ -536,12 +553,10 @@ public final class MainActivity extends Activity {
         field.setText(preferences.getString(overrideKey(ch.name), ""));
         AlertDialog dialog = new AlertDialog.Builder(this)
                 .setTitle(ch.name)
-                .setMessage(ch.standard.isEmpty() ?
-                    "Нужна прямая ссылка от твоего провайдера. Эфир в приложение не встроен." :
-                    "Можно указать прямую ссылку провайдера с лучшим качеством.")
+                .setMessage("Ручная ссылка имеет приоритет. Если её убрать, останется источник из текущего M3U или встроенный эфир.")
                 .setView(field)
                 .setNegativeButton("Отмена", null)
-                .setNeutralButton(ch.standard.isEmpty() ? "Удалить ссылку" : "Вернуть исходный",
+                .setNeutralButton("Удалить ручную ссылку",
                     (d,w) -> {
                         preferences.edit().remove(overrideKey(ch.name)).apply();
                         current = index; loadChannels(); showChannels();
@@ -608,6 +623,15 @@ public final class MainActivity extends Activity {
                     ins.bindString(1,name); ins.bindString(2,url);
                     return ins.executeInsert()!=-1;
                 });
+                db.execSQL("CREATE TABLE known_sources (name TEXT PRIMARY KEY, url TEXT NOT NULL)");
+                try (SQLiteStatement known=db.compileStatement(
+                    "INSERT INTO known_sources(name,url) VALUES(?,?)")) {
+                    for (Map.Entry<String,String> entry:result.known.entrySet()) {
+                        known.bindString(1,entry.getKey());
+                        known.bindString(2,entry.getValue());
+                        known.executeInsert();
+                    }
+                }
                 db.setTransactionSuccessful(); return result;
             } finally { db.endTransaction(); }
         }
@@ -639,6 +663,7 @@ public final class MainActivity extends Activity {
         throw new PlaylistError("Слишком много перенаправлений. Проверь ссылку на M3U.");
     }
     private void clearImported() {
+        if (importing) { Toast.makeText(this,"Дождись окончания импорта",Toast.LENGTH_SHORT).show(); return; }
         new AlertDialog.Builder(this).setTitle("Очистить вкладку Antenna / M3U?")
                 .setMessage("Встроенные каналы и настроенные вручную ссылки останутся.")
                 .setNegativeButton("Отмена",null).setPositiveButton("Очистить",(d,w)->{
@@ -697,10 +722,8 @@ public final class MainActivity extends Activity {
                                     importMessage("Не удалось сохранить новый плейлист. Старый список не изменён.");
                                     return;
                                 }
-                                SharedPreferences.Editor edit=preferences.edit();
-                                for (Map.Entry<String,String> entry : sources.known.entrySet())
-                                    edit.putString(overrideKey(entry.getKey()),entry.getValue());
-                                edit.remove(EXTRA_KEY).apply();
+                                // The staged database already has its associated channel matches.
+                                preferences.edit().remove(EXTRA_KEY).apply();
                                 loadChannels(); current=0; tab=PLAYLIST; filter=""; showChannels();
                             }).create();
                     confirm.setOnDismissListener(d->{ pending.delete(); importing=false; });
@@ -742,6 +765,7 @@ public final class MainActivity extends Activity {
     private TvExperience.Sources sourcesFor(Channel ch) {
         TvExperience.Sources list=new TvExperience.Sources();
         list.add(sourceFor(ch));
+        if (configurable(ch)) list.add(importedSources.get(ch.name));
         list.add(ch.standard);
         if (ch.external && !ch.radio) {
             // Alternatives must be the same named station in the user's saved M3U.
