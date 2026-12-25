@@ -87,6 +87,7 @@ public final class MainActivity extends Activity {
     private static final int ON_AIR=0, PLAYLIST=1, NO_STREAM=2, RADIO=3, FAVORITES=4;
     private final android.util.LruCache<String,Bitmap> marks=new android.util.LruCache<>(96);
     private String filter="";
+    private boolean searchOpen;
     private JSONObject catalog;
     // Imports belong to the committed playlist database, never to manual preferences.
     private final Map<String,String> importedSources=new LinkedHashMap<>();
@@ -223,7 +224,7 @@ public final class MainActivity extends Activity {
         int ix=lastIndex();
         if (ix>=0) { tab=naturalTab(channels.get(ix)); filter=""; open(ix); }
     }
-    private void chooseTab(int next) { tab=next; filter=""; showChannels(); }
+    private void chooseTab(int next) { tab=next; filter=""; searchOpen=false; showChannels(); }
     private void toggleFavorite(int index) {
         Channel c=channels.get(index);
         if (favorites.remove(c.savedKey)) Toast.makeText(this,"Убрано из избранного",Toast.LENGTH_SHORT).show();
@@ -389,7 +390,7 @@ public final class MainActivity extends Activity {
         page.setBackgroundColor(0xff111824);
         LinearLayout header=new LinearLayout(this);
         header.setGravity(Gravity.CENTER_VERTICAL);
-        header.addView(text("SerGo TV 2.1",25),new LinearLayout.LayoutParams(0,dp(44),1));
+        header.addView(text("SerGo TV 2.1.1",25),new LinearLayout.LayoutParams(0,dp(44),1));
         if(lastIndex()>=0) {
             Button last=button("▶ Последний канал",v->resumeChannel());
             last.setTextSize(15);
@@ -416,6 +417,30 @@ public final class MainActivity extends Activity {
         TextView hint = text(filter.isEmpty()?message:message+"   •   Поиск: "+filter, 14);
         hint.setTextColor(0xffbecee3);
         page.addView(hint);
+        EditText searchField=null;
+        if(searchOpen) {
+            LinearLayout searchRow=new LinearLayout(this);
+            EditText input=new EditText(this);
+            input.setSingleLine(true);
+            input.setTextSize(18);
+            input.setHint("Название канала");
+            input.setText(filter);
+            input.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(80)});
+            input.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH);
+            searchRow.addView(input,new LinearLayout.LayoutParams(0,dp(48),2));
+            searchRow.addView(button("Найти",v->applyChannelSearch(input)),new LinearLayout.LayoutParams(0,dp(48),1));
+            searchRow.addView(button("Сбросить",v->{hideSearchKeyboard(input);filter="";searchOpen=false;showChannels();}),
+                    new LinearLayout.LayoutParams(0,dp(48),1));
+            input.setOnEditorActionListener((v,action,event)->{
+                if(action==android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH ||
+                  (event!=null && event.getKeyCode()==KeyEvent.KEYCODE_ENTER && event.getAction()==KeyEvent.ACTION_UP)){
+                    applyChannelSearch(input);return true;
+                }
+                return false;
+            });
+            page.addView(searchRow);
+            searchField=input;
+        }
         GridView grid = new GridView(this);
         grid.setNumColumns(GridView.AUTO_FIT);
         grid.setColumnWidth(dp(106));
@@ -463,7 +488,8 @@ public final class MainActivity extends Activity {
         tools.addView(button("Настройки",v->settings()),new LinearLayout.LayoutParams(0,dp(48),1));
         page.addView(tools);
         setContentView(page);
-        if (indices.isEmpty()) importButton.requestFocus();
+        if (searchField!=null) { searchField.requestFocus(); searchField.setSelection(searchField.length()); }
+        else if (indices.isEmpty()) importButton.requestFocus();
         else {
             grid.requestFocus();
             grid.setSelection(Math.max(0,indices.indexOf(current)));
@@ -524,15 +550,18 @@ public final class MainActivity extends Activity {
         }
     }
     private void findChannel() {
-        EditText e=new EditText(this);
-        e.setSingleLine(true);
-        e.setHint("Название канала");
-        e.setText(filter);
-        e.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(80)});
-        new AlertDialog.Builder(this).setTitle("Поиск в текущей вкладке").setView(e)
-                .setNeutralButton("Сбросить",(d,w)->{filter="";showChannels();})
-                .setNegativeButton("Отмена",null)
-                .setPositiveButton("Найти",(d,w)->{filter=e.getText().toString().trim();showChannels();}).show();
+        searchOpen=true;
+        showChannels();
+    }
+    private void hideSearchKeyboard(View field) {
+        android.view.inputmethod.InputMethodManager ime=(android.view.inputmethod.InputMethodManager)
+                getSystemService(INPUT_METHOD_SERVICE);
+        if(ime!=null)ime.hideSoftInputFromWindow(field.getWindowToken(),0);
+    }
+    private void applyChannelSearch(EditText field) {
+        filter=field.getText().toString().trim();
+        hideSearchKeyboard(field);searchOpen=false;
+        showChannels();
     }
     private void sourceMenu() {
         ArrayList<Channel> choices = new ArrayList<>();
@@ -929,7 +958,7 @@ public final class MainActivity extends Activity {
         }
         return super.dispatchKeyEvent(event);
     }
-    @Override public void onBackPressed() { if (watching) showChannels(); else super.onBackPressed(); }
+    @Override public void onBackPressed() { if(watching)showChannels(); else if(searchOpen){searchOpen=false;showChannels();} else if(!filter.isEmpty()){filter="";showChannels();} else super.onBackPressed(); }
     @Override protected void onStop() {
         if (watching) showChannels();
         super.onStop();

@@ -24,10 +24,11 @@ import java.util.ArrayList;
 
 public final class MovieActivity extends Activity {
     private static final class Film {
-        final String title,year,genre,provider,url,kind;
+        final String title,year,genre,provider,url,kind,searchKey;
         Film(JSONArray a) {
             title=a.optString(0); year=a.optString(1); genre=a.optString(2);
             provider=a.optString(3); url=a.optString(4); kind=a.optString(5);
+            searchKey=MovieCatalog.normalize(title+" "+year+" "+genre+" "+provider);
         }
         String detail(){return provider+"  •  "+kind+(year.isEmpty()?"":"  •  "+year)+(genre.isEmpty()?"":"  •  "+genre);}
     }
@@ -90,7 +91,7 @@ public final class MovieActivity extends Activity {
             kinds.addView(t,new LinearLayout.LayoutParams(0,dp(40),1));
         }
         page.addView(kinds);count=label("",14);page.addView(count);
-        list=new ListView(this);list.setDividerHeight(dp(2));list.setSelector(0xff355e83);
+        list=new ListView(this);list.setDividerHeight(dp(2));list.setSelector(new android.graphics.drawable.ColorDrawable(0xff355e83));
         adapter=new BaseAdapter(){
             public int getCount(){return visible.size();}
             public Object getItem(int i){return visible.get(i);}
@@ -121,9 +122,11 @@ public final class MovieActivity extends Activity {
     private void hideKeyboard(View v){((InputMethodManager)getSystemService(Context.INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(v.getWindowToken(),0);}
     private void apply(boolean reset){
         visible.clear();
+        String[] tokens=MovieCatalog.normalize(term).split(" ");
         for(Film f:all){
             if(mode==1&&!"Фильм".equals(f.kind)||mode==2&&!"Сериал".equals(f.kind))continue;
-            if(MovieCatalog.matches(f.title,f.year,f.genre,f.provider,term))visible.add(f);
+            boolean match=true;for(String token:tokens)if(!f.searchKey.contains(token)){match=false;break;}
+            if(match)visible.add(f);
         }
         count.setText("Найдено: "+visible.size()+(visible.isEmpty()?"  ·  Попробуй другое название или онлайн-каталоги":""));
         adapter.notifyDataSetChanged();if(reset){selected=0;list.setSelection(0);}
