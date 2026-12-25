@@ -369,17 +369,20 @@ public final class MainActivity extends Activity {
         return b;
     }
     private void fullscreen(boolean full) {
+        // PhoneWindow may not have created DecorView yet during onCreate.
+        // Initialize it before asking for the insets controller.
+        View decor=getWindow().getDecorView();
         if (android.os.Build.VERSION.SDK_INT >= 30) {
-            WindowInsetsController w = getWindow().getInsetsController();
+            WindowInsetsController w = decor.getWindowInsetsController();
             if (w != null) {
                 w.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
                 if (full) w.hide(WindowInsets.Type.systemBars()); else w.show(WindowInsets.Type.systemBars());
+                return;
             }
-        } else {
-            getWindow().getDecorView().setSystemUiVisibility(full ?
+        }
+        decor.setSystemUiVisibility(full ?
                 View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION |
                         View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY : 0);
-        }
     }
     private void showChannels() {
         watching = false; release(); fullscreen(false);
